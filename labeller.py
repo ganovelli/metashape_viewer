@@ -950,6 +950,7 @@ def compute_camera_matrix(chunk,id_camera):
 
  
 import imageio.v2 as imageio
+
 def compute_camera_depth(chunk, id_camera):
     global fbo_camera
     global depth_buffers
@@ -1022,6 +1023,61 @@ def compute_camera_depth(chunk, id_camera):
     depth_buffers.add_depth((chunk.id, id_camera), depth_buffer)
     return depth_buffer
 
+def compute_camera_depth_GPU(chunk, id_camera):
+    global fbo_camera
+    global depth_buffers
+
+    sensor = chunk.sensors[chunk.cameras[id_camera].sensor_id]
+    
+    #if depth_buffers is None:
+    #    depth_buffers = db.CameraDepths(sensor.resolution["width"],sensor.resolution["height"],1)
+
+    #if depth_buffers.get((chunk.id,id_camera)) is not None:
+    #    return depth_buffers.get((chunk.id,id_camera)  )
+       
+    fbo_camera.create(sensor.resolution["width"],sensor.resolution["height"])  
+
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo_camera.id_fbo)
+    glDrawBuffers(2, [GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1])
+    
+    glViewport(0,0,sensor.resolution["width"],sensor.resolution["height"])
+    
+    glClearBufferfv(GL_COLOR, 0, [0.0,0.2,0.23,1.0])  # attachment 0
+    glClearBufferfv(GL_COLOR, 1, [0.0,0.0,0.0,0.0])  # attachment 0
+    glClearBufferfv(GL_DEPTH, 0, [1])
+
+    view_matrix = compute_camera_matrix(chunk,id_camera)[0]
+
+    glUseProgram(shader0.program)
+    cm = chunk_matrix(chunk) 
+    glUniformMatrix4fv(shader0.uni("uChunk"),1,GL_FALSE, glm.value_ptr(cm))
+    glUniformMatrix4fv(shader0.uni("uView"),1,GL_FALSE,  glm.value_ptr(view_matrix))
+    glUniform1i(shader0.uni("uMode"),False)
+    glUniform1i(shader0.uni("uModeProj"),False)
+
+    if chunk.cameras[id_camera].near == None:
+        compute_near_far_for_camera(chunk,id_camera,chunk.models[0].verts)
+
+    set_sensor(shader0,chunk.sensors[chunk.cameras[id_camera].sensor_id],chunk.cameras[id_camera].near,chunk.cameras[id_camera].far )
+
+
+    glActiveTexture(GL_TEXTURE0)
+    for model in chunk.models:
+            if model.enabled:
+                r = model.renderable
+                if r.texture_id != -1:
+                    glUniform1i(shader0.uni("uColorMode"), 2)
+                else:
+                    glUniform1i(shader0.uni("uColorMode"), 0)
+                glBindTexture(GL_TEXTURE_2D, r.texture_id)
+                glBindVertexArray( r.vao )
+                glDrawElements(GL_TRIANGLES, r.n_faces*3, GL_UNSIGNED_INT, None)
+                glBindVertexArray( 0 )
+
+    glUseProgram(0)
+    glBindFramebuffer(GL_FRAMEBUFFER,0)
+    print(f"Depth buffer for chunk {chunk.id} and camera {id_camera} computed on GPU. ")
+    return fbo_camera.id_depth
 
 
 
@@ -1399,8 +1455,30 @@ def confirm_dialog(text):
 
 def generate_quadrats(chunk, model, ratio_model_world, quadrat_size):
     lb.quadrats = []
-    depth = compute_camera_depth(msd.chunks[0], 0)
+    depth  = compute_camera_depth(msd.chunks[0], 0)
 
+def load_samples_from_ply(ply_file):
+    clear_samples()
+    ms = pymeshlab.MeshSet()
+    ms.load_new_mesh(ply_file)
+    mesh = ms.current_mesh()
+
+    vertices = mesh.vertex_matrix()
+    vertex_count = len(vertices)
+    normals = mesh.vertex_normal_matrix()
+
+    for vi, v in enumerate(vertices):
+        n = normals[vi]
+        lb.sample_points.append(lb.SamplePoint(glm.vec3(v[0], v[1], v[2]), glm.vec3(n[0], n[1], n[2])))
+
+        copied_count = vi + 1
+        if copied_count % 1000 == 0:
+            print(f"Copied vertices: {100.0 * copied_count / vertex_count:.1f}%")
+
+    if vertex_count == 0 or vertex_count % 1000 != 0:
+        print(f"Copied vertices: 100.0%")
+
+    lb.renderable  = create_buffers_samples(0.01)
 
 def generate_samples(chunk, model,ratio_model_world,sampling_radius):
     clear_samples()
@@ -1977,9 +2055,37 @@ def update_labelling_state(camera):
 def project_sample_points_to_cameras(chunk):
     global curr_camera_depth
     for i in range(len(chunk.cameras)):
+    #for i in range(1):
 #        if not chunk.cameras[i].samples_projected:
             curr_camera_depth = compute_camera_depth(msd.chunks[0], i)
             project_samples_to_camera(msd.chunks[0], i, lb.sample_points)
+
+
+import projection_GPU as pg
+def project_sample_points_to_cameras_GPU(chunk):
+    global curr_camera_depth
+    for i in range(len(chunk.cameras)):
+    #for i in range(1):
+#        if not chunk.cameras[i].samples_projected:
+            id_tex_depth = compute_camera_depth_GPU(chunk, i)
+            projections = pg.project_samples_GPU(lb.sample_points,chunk.sensors[chunk.cameras[i].sensor_id], compute_camera_matrix(chunk, i)[0], chunk.cameras[i].near, chunk.cameras[i].far, id_tex_depth,i==0)
+            camera = chunk.cameras[i]
+            camera_ref = [chunk.id, i]
+            for sample_id, (pix_i, pix_j) in enumerate(projections):
+                if pix_i < 0 or pix_j < 0:
+                    continue
+
+                sample = lb.sample_points[sample_id]
+#                if camera_ref in sample.camera_refs:
+#                    continue
+
+                projected_coord = [int(pix_i), int(pix_j)]
+                sample.camera_refs.append(camera_ref.copy())
+                sample.projected_coords.append(projected_coord)
+ #               camera.projecting_samples_ids.append(sample_id)
+ #               camera.projecting_samples_pos.append(projected_coord)
+
+            camera.samples_projected = True
 
 def set_viewport(show_image):
     global viewport
@@ -2012,6 +2118,9 @@ def add_data_for_tranining(chunk,export_all):
 
 def main():
     glm.silence(4)
+    VALIDATION_MODE = False
+    show_classification_warning = False
+
     global W
     global H
 
@@ -2308,7 +2417,21 @@ def main():
                         g_i = chunk.cameras[id_camera].projecting_samples_ids[curr_hov_sample_id]
                         hov_label = lb.sample_points[g_i].label
                         if hov_label != None:
-                            mouse_text = f"{lb.labels[lb.sample_points[g_i].label].name}\n ID sample: {g_i}\n shift+click to remove label \n ctrl+click to make is current"
+                            if not VALIDATION_MODE:
+                                mouse_text = f"{lb.labels[lb.sample_points[g_i].label].name}\n ID sample: {g_i}\n shift+click to remove label \n ctrl+click to make is current"
+                            else:
+                                sample = lb.sample_points[g_i]
+                                mouse_text = (
+                                    f"ID sample: {g_i}\n"
+                                    f"flag_conflict: {sample.flag_conflict}\n"
+                                    f"flag_check: {sample.flag_to_check}\n"
+                                    f"class_1: {lb.labels[sample.class_1].name}\n"
+                                    f"confidence_1: {sample.confidence_1}\n"
+                                    f"class_2: {lb.labels[sample.class_2].name}\n"
+                                    f"confidence_2: {sample.confidence_2}\n"
+                                    f"class_3: {lb.labels[sample.class_3].name}\n"
+                                    f"confidence_3: {sample.confidence_3}"
+                                )
                     else:
                         if len(lb.labels) > 0  and current_label < len(lb.labels):
                             mouse_text = f"{lb.labels[current_label].name}"       
@@ -2540,6 +2663,27 @@ def main():
                         add_data_for_tranining(msd.chunks[0],export_all)
                         lb.export_labelling_to_csv(labelling_path, msd,export_all)
 
+                clicked_import, _ = imgui.menu_item(
+                    "Import Classification CSV",
+                    "",
+                    False,
+                    len(lb.sample_points) > 0,
+                )
+                if clicked_import:
+                    classification_path = filedialog.askopenfilename(
+                        title="Import Classification CSV",
+                        filetypes=[
+                            ("CSV files", "*.csv")
+                        ],
+                    )
+                    if classification_path:
+                        lb.load_classification_csv(classification_path)
+                        update_buffers_samples_color()
+                        VALIDATION_MODE = True
+                        show_classification_warning = True
+                        
+                        
+
                 imgui.separator() 
 
                 clicked_open, _ = imgui.menu_item("Open Metashape", "", False, True)
@@ -2563,7 +2707,7 @@ def main():
                 clicked_open, _ = imgui.menu_item("Open Labels", "", False, True)
                 if clicked_open:
                     selected_file = filedialog.askopenfilename(
-                        title="Open Metashape file",
+                        title="Open Labels file",
                         filetypes=[
                             ("Labels", "*.json"),
                             ("All files", "*.*"),
@@ -2634,6 +2778,15 @@ def main():
                     if imgui.button("Generate Samples"):
                         generate_samples(msd.chunks[0],msd.chunks[0].models[0],ratio_model_world,sampling_radius) 
 
+                    if imgui.button("Load samples from ply"):
+                        samples_filename_ply = filedialog.askopenfilename(
+                            title="Open samples PLY file",
+                            filetypes=[
+                                ("PLY files", "*.ply")
+                            ]
+                        )
+                        if samples_filename_ply:
+                            load_samples_from_ply(samples_filename_ply)
                     #if imgui.button("Generate Quadrats"):
                     #    generate_quadrats(msd.chunks[0],msd.chunks[0].models[0],ratio_model_world,sampling_radius) 
 
@@ -2647,6 +2800,14 @@ def main():
                         update_labelling_states_for_all_cameras(msd.chunks[0])
                         instance_cameras_color_update(msd.chunks[0])
 
+                    if imgui.button("Update camera colors GPU (DBG)"):                         
+                        clear_projecting_samples()
+                        clear_projection_samples()
+                        project_sample_points_to_cameras_GPU(msd.chunks[0])
+                        update_labelling_states_for_all_cameras(msd.chunks[0])
+                        instance_cameras_color_update(msd.chunks[0])
+
+
                     if imgui.button("Update current camera (DBG)"):
                         clear_projecting_samples()
                         clear_projection_samples()
@@ -2656,6 +2817,30 @@ def main():
                     imgui.end_menu()
 
             imgui.end_main_menu_bar()
+
+        if show_classification_warning:
+            display_width, display_height = imgui.get_io().display_size
+            imgui.set_next_window_position(
+                max(0, (display_width - 650) / 2),
+                max(0, (display_height - 260) / 2),
+            )
+            imgui.set_next_window_size(650, 260)
+            imgui.begin(
+                "Classification Warning",
+                False,
+                imgui.WINDOW_NO_RESIZE | imgui.WINDOW_NO_COLLAPSE,
+            )
+            imgui.text("WARNING: Classification data has been loaded.")
+            imgui.separator()
+            imgui.text_wrapped(
+                "YOU ARE NOW IN VALIDATION MODE. IT'S A TEMPORARY DBG MODE.\n"
+                "YOU CAN WATCH THE LABELS THAT HAVE BEEN ASSIGNED BY THE CLASSIFICATION CSV FILE.\n"
+                "! BUT THREAD LIGHTLY !"
+            )
+            imgui.spacing()
+            if imgui.button("OK", width=120, height=40):
+                show_classification_warning = False
+            imgui.end()
                     
 
         if mouse_text != "":    

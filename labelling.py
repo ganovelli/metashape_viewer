@@ -1,4 +1,5 @@
 import metashape_loader as ml
+import csv
 import json
 import glm
 import os
@@ -154,6 +155,34 @@ def load_labelling(input_path):
     labelling_states = data.get("labelling_states", [])
 
     return metashape_path, images_path,labels_path, sample_points, labels_occurrences, labelling_states
+
+
+def load_classification_csv(csv_path):
+    """Load classification results into sample points using Point_id as index."""
+    label_indices = {label.name.casefold(): index for index, label in enumerate(labels)}
+    with open(csv_path, "r", encoding="utf-8-sig", newline="") as csv_file:
+        for csv_row in csv.DictReader(csv_file):
+            row = {column.casefold(): value for column, value in csv_row.items()}
+            sample = sample_points[int(row["point_id"])]
+            sample.label = label_indices[row["class_1"].casefold()]
+            sample.flag_conflict = int(row["flag_conflict"])
+            sample.flag_to_check = int(row["flag_to_check"])
+            for class_column, confidence_column in (
+                ("Class_1", "Confidence_1"),
+                ("Class_2", "Confidence_2"),
+                ("Class_3", "Confidence_3"),
+            ):
+                index = class_column[-1]
+                setattr(
+                    sample,
+                    f"class_{index}",
+                    label_indices[row[class_column.casefold()].casefold()],
+                )
+                setattr(
+                    sample,
+                    f"confidence_{index}",
+                    float(row[confidence_column.casefold()]),
+                )
 
 
 def export_labelling_to_csv(output_path,msd,export_all):
