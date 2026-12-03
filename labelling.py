@@ -3,6 +3,7 @@ import csv
 import json
 import glm
 import os
+import colorsys
 
 class Label:
     def __init__(self, name, color, group):
@@ -155,40 +156,14 @@ def load_labelling(input_path):
     labelling_states = data.get("labelling_states", [])
 
     return metashape_path, images_path,labels_path, sample_points, labels_occurrences, labelling_states
-
-
-def load_classification_csv(csv_path):
-    """Load classification results into sample points using Point_id as index."""
-    label_indices = {label.name.casefold(): index for index, label in enumerate(labels)}
-    with open(csv_path, "r", encoding="utf-8-sig", newline="") as csv_file:
-        for csv_row in csv.DictReader(csv_file):
-            row = {column.casefold(): value for column, value in csv_row.items()}
-            sample = sample_points[int(row["point_id"])]
-            sample.label = label_indices[row["class_1"].casefold()]
-            sample.flag_conflict = int(row["flag_conflict"])
-            sample.flag_to_check = int(row["flag_to_check"])
-            for class_column, confidence_column in (
-                ("Class_1", "Confidence_1"),
-                ("Class_2", "Confidence_2"),
-                ("Class_3", "Confidence_3"),
-            ):
-                index = class_column[-1]
-                setattr(
-                    sample,
-                    f"class_{index}",
-                    label_indices[row[class_column.casefold()].casefold()],
-                )
-                setattr(
-                    sample,
-                    f"confidence_{index}",
-                    float(row[confidence_column.casefold()]),
-                )
-
+    
 
 def export_labelling_to_csv(output_path,msd,export_all):
     global sample_points
     global labels
     try:
+        total_samples = len(sample_points)
+        last_progress = 0
         with open(output_path, "w", encoding="utf-8") as f:
             f.write("id, label,Row, Column,cosine,distance,name,\n")
             for i,sp in enumerate(sample_points):
@@ -203,8 +178,29 @@ def export_labelling_to_csv(output_path,msd,export_all):
                         size_y = chunk.sensors[chunk.cameras[sp.camera_refs[ii][1]].sensor_id].resolution["height"]
                         line = f"{i},{label_name},{pc[0]},{size_y-pc[1]},{sp.cosine[ii]},{sp.distance[ii]},{image_name}.JPG\n"
                         f.write(line)
-    except Exception as e:        
-        print(f"Error exporting labelling to CSV: {e}")
+                progress = ((i + 1) * 100 // total_samples) if total_samples else 100
+                if progress > last_progress:
+                    print(f"Export progress: {progress}%")
+                    last_progress = progress
+
+        ply_path = os.path.splitext(output_path)[0] + ".ply"
+        with open(ply_path, "w", encoding="ascii", newline="\n") as ply_file:
+            ply_file.write(
+                "ply\n"
+                "format ascii 1.0\n"
+                f"element vertex {len(sample_points)}\n"
+                "property float x\n"
+                "property float y\n"
+                "property float z\n"
+                "end_header\n"
+            )
+            for sp in sample_points:
+                ply_file.write(
+                    f"{float(sp.position.x)} {float(sp.position.y)} "
+                    f"{float(sp.position.z)}\n"
+                )
+    except Exception as e:
+        print(f"Error exporting labelling CSV and PLY: {e}")
 
 
 global sample_points

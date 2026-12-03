@@ -809,8 +809,10 @@ def project_point(sensor, p):
     resolution_width = sensor.calibration["resolution"]["width"]
     resolution_height = sensor.calibration["resolution"]["height"]
 
-    if p.z <  0.001:
+
+    if p.z <  0.000001:
         return -1,-1
+
     
     x = p.x/p.z
     y = -p.y/p.z
@@ -863,17 +865,18 @@ def project_point_to_camera(chunk,camera_id, p):
     far  = camera.far
 
     cm, _ = compute_camera_matrix(chunk,camera_id)
+    scale_chunk = glm.determinant(chunk_matrix(chunk))**(1.0/3.0)
 
     p_cam = cm * glm.vec4(p[0], p[1], p[2], 1.0)
     pix_i, pix_j = project_point(sensor, glm.vec3(p_cam.x, p_cam.y, p_cam.z))
     if pix_i >=0 and pix_i < sensor.resolution["width"] and  pix_j >=0 and pix_j < sensor.resolution["height"]:#frustum
-        
+
         z = -(near+far)/(far-near)  * (-p_cam.z) - 2.0*far*near/(far-near)
         w = -(-p_cam.z)
         pix_z = z/w
 
         pix_z = pix_z*0.5+0.5; 
-
+            
         comp_z = curr_camera_depth[pix_j][pix_i] #depth test
         if pix_z < comp_z+0.001:
             return pix_i, pix_j
@@ -881,12 +884,18 @@ def project_point_to_camera(chunk,camera_id, p):
     return -1,-1
 
 def compute_near_far_for_camera(chunk,camera_id, points):
+     
+
     global curr_camera_depth
     camera = chunk.cameras[camera_id]
     sensor = chunk.sensors[camera.sensor_id]
+   
+    camera.near = chunk.diagonal*0.001
 
-    camera = chunk.cameras[camera_id].near = chunk.diagonal*0.01
-    camera = chunk.cameras[camera_id].far = chunk.diagonal
+    camera.far = chunk.diagonal
+
+    #near,far = pg.compute_near_far_GPU(lb.sample_points,compute_camera_matrix(chunk,camera_id)[0])
+    #print("Near and far for camera ",camera_id," : ",near,far)
 
 
 
@@ -1028,12 +1037,6 @@ def compute_camera_depth_GPU(chunk, id_camera):
     global depth_buffers
 
     sensor = chunk.sensors[chunk.cameras[id_camera].sensor_id]
-    
-    #if depth_buffers is None:
-    #    depth_buffers = db.CameraDepths(sensor.resolution["width"],sensor.resolution["height"],1)
-
-    #if depth_buffers.get((chunk.id,id_camera)) is not None:
-    #    return depth_buffers.get((chunk.id,id_camera)  )
        
     fbo_camera.create(sensor.resolution["width"],sensor.resolution["height"])  
 
@@ -1060,7 +1063,6 @@ def compute_camera_depth_GPU(chunk, id_camera):
 
     set_sensor(shader0,chunk.sensors[chunk.cameras[id_camera].sensor_id],chunk.cameras[id_camera].near,chunk.cameras[id_camera].far )
 
-
     glActiveTexture(GL_TEXTURE0)
     for model in chunk.models:
             if model.enabled:
@@ -1074,9 +1076,25 @@ def compute_camera_depth_GPU(chunk, id_camera):
                 glDrawElements(GL_TRIANGLES, r.n_faces*3, GL_UNSIGNED_INT, None)
                 glBindVertexArray( 0 )
 
+    if False:
+        depth_data = glReadPixels(
+            0,
+            0,
+            sensor.resolution["width"],
+            sensor.resolution["height"],
+            GL_DEPTH_COMPONENT,
+            GL_FLOAT,
+        )
+        depth_map = np.frombuffer(depth_data, dtype=np.float32).reshape(
+            (sensor.resolution["height"], sensor.resolution["width"])
+        )
+        depth_image = np.flipud(
+            np.clip(depth_map * 255.0, 0, 255).astype(np.uint8)
+        )
+        Image.fromarray(depth_image).save(f"depth_map.png")
+
     glUseProgram(0)
     glBindFramebuffer(GL_FRAMEBUFFER,0)
-    print(f"Depth buffer for chunk {chunk.id} and camera {id_camera} computed on GPU. ")
     return fbo_camera.id_depth
 
 
@@ -1479,6 +1497,40 @@ def load_samples_from_ply(ply_file):
         print(f"Copied vertices: 100.0%")
 
     lb.renderable  = create_buffers_samples(0.01)
+
+def export_point_cloud_to_ply(points, name, include_color=False):
+    properties = [
+        "property float x",
+        "property float y",
+        "property float z",
+    ]
+    if include_color:
+        properties.extend((
+            "property uchar red",
+            "property uchar green",
+            "property uchar blue",
+        ))
+
+    with open(name, "w", encoding="ascii", newline="\n") as ply_file:
+        header = (
+            "ply\n"
+            "format ascii 1.0\n"
+            f"element vertex {len(points)}\n"
+            + "\n".join(properties)
+            + "\nend_header\n"
+        )
+        ply_file.write(header)
+        for item in points:
+            point = item.position if include_color else item
+            line = f"{float(point.x)} {float(point.y)} {float(point.z)}"
+            if include_color:
+                color = (
+                    lb.labels[item.label].color[:3]
+                    if item.label is not None
+                    else (255, 255, 255)
+                )
+                line += f" {int(color[0])} {int(color[1])} {int(color[2])}"
+            ply_file.write(line + "\n")
 
 def generate_samples(chunk, model,ratio_model_world,sampling_radius):
     clear_samples()
@@ -2063,27 +2115,38 @@ def project_sample_points_to_cameras(chunk):
 
 import projection_GPU as pg
 def project_sample_points_to_cameras_GPU(chunk):
+ 
     global curr_camera_depth
     for i in range(len(chunk.cameras)):
     #for i in range(1):
 #        if not chunk.cameras[i].samples_projected:
+
+            compute_near_far_for_camera(chunk, i, lb.sample_points)
             id_tex_depth = compute_camera_depth_GPU(chunk, i)
             projections = pg.project_samples_GPU(lb.sample_points,chunk.sensors[chunk.cameras[i].sensor_id], compute_camera_matrix(chunk, i)[0], chunk.cameras[i].near, chunk.cameras[i].far, id_tex_depth,i==0)
+            valid_projections, source_indices = pg.filter_projected_samples_GPU(projections)
+
+            if i%20 == 0:
+                print(f"{i/float(len(chunk.cameras)) * 100:.2f}% completed")
+
+            print(f"camera{i}  projected {len(valid_projections)} samples")
+                  
             camera = chunk.cameras[i]
             camera_ref = [chunk.id, i]
-            for sample_id, (pix_i, pix_j) in enumerate(projections):
+
+            for sample_id, (pix_i, pix_j) in enumerate(valid_projections):
                 if pix_i < 0 or pix_j < 0:
                     continue
 
-                sample = lb.sample_points[sample_id]
-#                if camera_ref in sample.camera_refs:
-#                    continue
+                sample = lb.sample_points[source_indices[sample_id]]
+                if camera_ref in sample.camera_refs:
+                    continue
 
                 projected_coord = [int(pix_i), int(pix_j)]
                 sample.camera_refs.append(camera_ref.copy())
                 sample.projected_coords.append(projected_coord)
- #               camera.projecting_samples_ids.append(sample_id)
- #               camera.projecting_samples_pos.append(projected_coord)
+                camera.projecting_samples_ids.append(sample_id)
+                camera.projecting_samples_pos.append(projected_coord)
 
             camera.samples_projected = True
 
@@ -2117,91 +2180,72 @@ def add_data_for_tranining(chunk,export_all):
 
 
 def main():
+    global W, H, tb
+    global projection_matrix, near, far, user_matrix, viewport
+    global vao_frame, vao_camera, vao_fsq, vao_sphere
+    global shader0, shader_fsq, shader_clickable, shader_frame, shader_basic
+    global texture_IMG_id, show_image, project_image, id_loaded, id_camera, user_camera
+    global app_path, quadric, fbo_ids, fbo_camera, curr_camera_depth
+    global depth_buffers, updated_samples, metashape_root, msd
+    global show_cameras, show_samples, sampling_radius, highlight_cameras
+    global highligthed_camera_id, current_label, selected_file, curr_sel_sample_id
+    global mask_zoom, mask_xpos, mask_ypos, mouseX, mouseY, curr_zoom, curr_center
+    global is_translating, is_selecting
+    global start_sel_x, start_sel_y, end_sel_x, end_sel_y
+    global tra_xstart, tra_ystart, curr_tra
+    global _DEV_MODE_
+
     glm.silence(4)
-    VALIDATION_MODE = False
-    show_classification_warning = False
 
-    global W
-    global H
-
-
-    global tb
-
-    global projection_matrix
-    global near
-    global far
-    global vao_frame
-    global vao_camera
-    global shader_fsq
-    global shader_clickable
-    global texture_IMG_id
-    global show_image
-    global vao_fsq
-    global vao_sphere
-    global id_loaded
-    global project_image
-    global shader0
-    global user_matrix
-    global app_path
-    
-    global mask_zoom
-    global mask_xpos
-    global mask_ypos
-    global mouseX
-    global mouseY
-    global curr_zoom
-    global curr_center
-    global is_translating   
-    global is_selecting
-    global start_sel_x
-    global start_sel_y
-    global end_sel_x
-    global end_sel_y
-    global tra_xstart
-    global tra_ystart
-    global curr_tra
-    global quadric
-    global current_label
-
-    global metashape_root
-    global msd 
-    global fbo_ids
-    global fbo_camera
-    global curr_camera_depth
-    global depth_buffers
-    global updated_samples #temporary list of change samples. This is filled while labelling in one image and used to find other cameras viewing the edited samples
+    _DEV_MODE_ = False
+    near = None
+    far = None
+    projection_matrix = None
+    user_matrix = None
+    viewport = None
+    tb = None
+    vao_frame = None
+    vao_camera = None
+    vao_fsq = None
+    vao_sphere = None
+    shader0 = None
+    shader_fsq = None
+    shader_clickable = None
+    shader_frame = None
+    shader_basic = None
+    app_path = None
+    quadric = None
+    fbo_ids = None
+    fbo_camera = None
+    curr_camera_depth = None
     depth_buffers = None
-
-    global show_cameras
-    global show_samples
-    global sampling_radius
-
-    show_samples = True 
-
-    global highligthed_camera_id
-    global highlight_cameras
-    highligthed_camera_id = 0
-    highlight_cameras = False
-
-    global viewport
-
+    updated_samples = []
+    metashape_root = None
     msd = None
-
     is_translating = False
     is_selecting = False
     start_sel_x = 0
     start_sel_y = 0
     end_sel_x = 0
     end_sel_y = 0
-    
-
-    np.random.seed(42)  # For reproducibility
-
-
-
     id_loaded = -1
+    id_camera = 0
     show_image = False
     project_image = False
+    user_camera = False
+    texture_IMG_id = 0
+    current_label = 0
+    selected_file = None
+    curr_sel_sample_id = -1
+    show_cameras = True
+    show_samples = True
+    sampling_radius = 0.01
+    highligthed_camera_id = 0
+    highlight_cameras = False
+    mask_zoom = 1.0
+    curr_zoom = 1.0
+    curr_center = glm.vec2(0, 0)
+    np.random.seed(42)
 
     print("Initializing Pygame and OpenGL context...")
     pygame.init()
@@ -2212,9 +2256,17 @@ def main():
     
     W = int(screen_width*0.8)
     H = int (min(W*0.75, screen_height*0.8))
+    mask_xpos = W / 2
+    mask_ypos = H / 2
+    mouseX = W / 2
+    mouseY = H / 2
+    tra_xstart = mask_xpos
+    tra_ystart = mask_ypos
+    curr_tra = glm.vec2(0, 0)
+    viewport = [0, 0, W, H]
 
     screen = pygame.display.set_mode((W, H), pygame.OPENGL|pygame.DOUBLEBUF  |  pygame.RESIZABLE)
-    pygame.display.set_caption("Labeller")
+    pygame.display.set_caption("BenTag")
 
     icon = pygame.image.load("labeller.png")
     pygame.display.set_icon(icon)
@@ -2257,10 +2309,6 @@ def main():
     #vertices, faces, wed_tcoords, bmin,bmax,texture_id,texture_w,texture_h  = load_mesh(mesh_name) 
  
 
-    global shader0
-    global shader_frame
-    global shader_basic
-
     shader0     = shader(shaders.vertex_shader, shaders.fragment_shader)
     shader_fsq  = shader(shaders.vertex_shader_fsq, shaders.fragment_shader_fsq)
     shader_clickable = shader(shaders.vertex_shader_clickable, shaders.fragment_shader_clickable)
@@ -2277,47 +2325,18 @@ def main():
 
 
 
-    global id_camera
-    global user_camera
-    id_camera   = 0
-
-    user_camera = 1
-    texture_IMG_id = 0
-    mask_zoom = 1.0
-    mask_xpos = W/2
-    mask_ypos = H/2
-    curr_zoom = 1.0
-    curr_center = glm.vec2(0,0)
-    tra_xstart = mask_xpos
-    tra_ystart = mask_ypos
-    curr_tra = glm.vec2(0,0)
-
-
     root = Tk()
     root.withdraw()
-
-    global selected_file
-    selected_file = None
-    user_camera = False
-
-    current_label = 0
-
-    global curr_sel_sample_id
-    curr_sel_sample_id = -1 
 
     metashape_filename  = None
     labels_filename     = None
     project_path        = None
-    show_cameras        = True
     export_all = False
 
     need_to_draw_scene = False
     mouse_text = ""
     ratio_model_world = 1.0
-    sampling_radius = 0.01
     lb.sampling_radius = 0.0
-
-    viewport =[0,0,W,H]
 
     AUTOSAVE_INTERVAL = 120.0  # seconds
     last_mod = time.time()
@@ -2417,21 +2436,8 @@ def main():
                         g_i = chunk.cameras[id_camera].projecting_samples_ids[curr_hov_sample_id]
                         hov_label = lb.sample_points[g_i].label
                         if hov_label != None:
-                            if not VALIDATION_MODE:
                                 mouse_text = f"{lb.labels[lb.sample_points[g_i].label].name}\n ID sample: {g_i}\n shift+click to remove label \n ctrl+click to make is current"
-                            else:
-                                sample = lb.sample_points[g_i]
-                                mouse_text = (
-                                    f"ID sample: {g_i}\n"
-                                    f"flag_conflict: {sample.flag_conflict}\n"
-                                    f"flag_check: {sample.flag_to_check}\n"
-                                    f"class_1: {lb.labels[sample.class_1].name}\n"
-                                    f"confidence_1: {sample.confidence_1}\n"
-                                    f"class_2: {lb.labels[sample.class_2].name}\n"
-                                    f"confidence_2: {sample.confidence_2}\n"
-                                    f"class_3: {lb.labels[sample.class_3].name}\n"
-                                    f"confidence_3: {sample.confidence_3}"
-                                )
+
                     else:
                         if len(lb.labels) > 0  and current_label < len(lb.labels):
                             mouse_text = f"{lb.labels[current_label].name}"       
@@ -2587,7 +2593,7 @@ def main():
                     selected_file = filedialog.askopenfilename(
                         title="Open Project File",
                         filetypes=[
-                            ("Labeller file", "*.json"),
+                            ("BenTag file", "*.json"),
                         ]
                     )
                     if selected_file:
@@ -2621,7 +2627,7 @@ def main():
 
                             fill_projected_samples(msd.chunks[0])
                             compute_occurrences_for_labels()
-                        pygame.display.set_caption(f"Labeller ({os.path.basename(selected_file)})")
+                        pygame.display.set_caption(f"BenTag ({os.path.basename(selected_file)})")
                         selected_file = None
 
                 clicked_save, _ = imgui.menu_item("Save Project (ctrl+s)", "", False, project_path != None)
@@ -2637,7 +2643,7 @@ def main():
                         title="Save project As ...",
                         defaultextension=".json",
                         filetypes=[
-                            ("Labeller json", "*.json"),
+                            ("BenTag json", "*.json"),
                             ("All files", "*.*"),
                         ]
                     )
@@ -2652,36 +2658,32 @@ def main():
                         title="Export labelling As ...",
                         defaultextension=".csv",
                         filetypes=[
-                            ("Labeller csv", "*.csv"),
+                            ("BenTag csv", "*.csv"),
                             ("All files", "*.*"),
-                        ]
+                        ],
                     )
                     if labelling_path:
-                        #updated_samples =  list(range(len(lb.sample_points) - 1))
-                        #project_updated_samples_to_cameras(msd.chunks[0])
-                        #updated_samples = []
-                        add_data_for_tranining(msd.chunks[0],export_all)
-                        lb.export_labelling_to_csv(labelling_path, msd,export_all)
-
-                clicked_import, _ = imgui.menu_item(
-                    "Import Classification CSV",
+                        add_data_for_tranining(msd.chunks[0], export_all)
+                        lb.export_labelling_to_csv(labelling_path, msd, export_all)
+                
+                clicked_export_colored_cloud, _ = imgui.menu_item(
+                    "Export as colored point cloud",
                     "",
                     False,
                     len(lb.sample_points) > 0,
                 )
-                if clicked_import:
-                    classification_path = filedialog.askopenfilename(
-                        title="Import Classification CSV",
-                        filetypes=[
-                            ("CSV files", "*.csv")
-                        ],
+                if clicked_export_colored_cloud:
+                    point_cloud_path = filedialog.asksaveasfilename(
+                        title="Export colored point cloud as ...",
+                        defaultextension=".ply",
+                        filetypes=[("PLY files", "*.ply")],
                     )
-                    if classification_path:
-                        lb.load_classification_csv(classification_path)
-                        update_buffers_samples_color()
-                        VALIDATION_MODE = True
-                        show_classification_warning = True
-                        
+                    if point_cloud_path:
+                        export_point_cloud_to_ply(
+                            lb.sample_points,
+                            point_cloud_path,
+                            include_color=True,
+                        )
                         
 
                 imgui.separator() 
@@ -2786,62 +2788,55 @@ def main():
                             ]
                         )
                         if samples_filename_ply:
+                            clear_projecting_samples()
+                            clear_projection_samples()
                             load_samples_from_ply(samples_filename_ply)
                     #if imgui.button("Generate Quadrats"):
                     #    generate_quadrats(msd.chunks[0],msd.chunks[0].models[0],ratio_model_world,sampling_radius) 
 
                     imgui.separator()                    
                     changed, show_samples = imgui.checkbox("Show samples", show_samples)
-                    imgui.separator()                    
-                    if imgui.button("Update camera colors (DBG)"):                         
-                        clear_projecting_samples()
-                        clear_projection_samples()
-                        project_sample_points_to_cameras(msd.chunks[0])
-                        update_labelling_states_for_all_cameras(msd.chunks[0])
-                        instance_cameras_color_update(msd.chunks[0])
 
-                    if imgui.button("Update camera colors GPU (DBG)"):                         
-                        clear_projecting_samples()
-                        clear_projection_samples()
-                        project_sample_points_to_cameras_GPU(msd.chunks[0])
-                        update_labelling_states_for_all_cameras(msd.chunks[0])
-                        instance_cameras_color_update(msd.chunks[0])
+                    if _DEV_MODE_:
+                        imgui.separator()                    
+                        if imgui.button("Update camera colors (DBG)"):                         
+                            clear_projecting_samples()
+                            clear_projection_samples()
+                            project_sample_points_to_cameras(msd.chunks[0])
+                            update_labelling_states_for_all_cameras(msd.chunks[0])
+                            instance_cameras_color_update(msd.chunks[0])
 
-
-                    if imgui.button("Update current camera (DBG)"):
-                        clear_projecting_samples()
-                        clear_projection_samples()
-                        project_samples_to_camera(msd.chunks[0], id_camera, lb.sample_points)                         
+                        if imgui.button("Update camera colors GPU (DBG)"):                         
+                            clear_projecting_samples()
+                            clear_projection_samples()
+                            project_sample_points_to_cameras_GPU(msd.chunks[0])
+                            update_labelling_states_for_all_cameras(msd.chunks[0])
+                            instance_cameras_color_update(msd.chunks[0])
 
 
+                        if imgui.button("Update current camera (DBG)"):
+                            clear_projecting_samples()
+                            clear_projection_samples()
+
+                            compute_near_far_for_camera(msd.chunks[0], id_camera, lb.sample_points)
+                            id_tex_depth = compute_camera_depth_GPU(chunk, id_camera)
+                            compute_near_far_for_camera(msd.chunks[0], id_camera, lb.sample_points)
+                            view_matrix = compute_camera_matrix(chunk, id_camera)[0]
+                            projections = pg.project_samples_GPU(lb.sample_points,chunk.sensors[chunk.cameras[id_camera].sensor_id], view_matrix, chunk.cameras[id_camera].near, chunk.cameras[id_camera].far, id_tex_depth,True)
+                            valid_projections, source_indices = pg.filter_projected_samples_GPU(projections)
+                            vps = []
+                            for sample_id, (pix_i, pix_j) in enumerate(valid_projections):
+                                point = lb.sample_points[source_indices[sample_id]].position
+                                point_camera = view_matrix * glm.vec4(point, 1.0)
+                                vps.append(glm.vec3(point_camera))
+                            
+                            export_point_cloud_to_ply(
+                                vps,
+                                f"projected.ply",
+                            )
                     imgui.end_menu()
 
             imgui.end_main_menu_bar()
-
-        if show_classification_warning:
-            display_width, display_height = imgui.get_io().display_size
-            imgui.set_next_window_position(
-                max(0, (display_width - 650) / 2),
-                max(0, (display_height - 260) / 2),
-            )
-            imgui.set_next_window_size(650, 260)
-            imgui.begin(
-                "Classification Warning",
-                False,
-                imgui.WINDOW_NO_RESIZE | imgui.WINDOW_NO_COLLAPSE,
-            )
-            imgui.text("WARNING: Classification data has been loaded.")
-            imgui.separator()
-            imgui.text_wrapped(
-                "YOU ARE NOW IN VALIDATION MODE. IT'S A TEMPORARY DBG MODE.\n"
-                "YOU CAN WATCH THE LABELS THAT HAVE BEEN ASSIGNED BY THE CLASSIFICATION CSV FILE.\n"
-                "! BUT THREAD LIGHTLY !"
-            )
-            imgui.spacing()
-            if imgui.button("OK", width=120, height=40):
-                show_classification_warning = False
-            imgui.end()
-                    
 
         if mouse_text != "":    
             mouse_x, mouse_y = imgui.get_mouse_pos()
@@ -2891,7 +2886,7 @@ def main():
 
 if __name__ == '__main__':
     try:
-        print("Starting Labeller...")
+        print("Starting BenTag...")
         main()
     finally:
         pygame.quit()

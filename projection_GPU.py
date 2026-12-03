@@ -39,6 +39,7 @@ uniform float uB2;
 uniform float uNear;
 uniform float uFar;
 
+
 void main() {
     uint pointIndex = gl_GlobalInvocationID.x;
     if (pointIndex >= uPointCount) {
@@ -73,17 +74,153 @@ void main() {
         return;
     }
 
-    float ndcDepth =
-        ((uNear + uFar) / (uFar - uNear) * point.z
-        - 2.0 * uFar * uNear / (uFar - uNear)) / point.z;
+    float ndcDepth = ((uNear + uFar) / (uFar - uNear) * point.z - 2.0 * uFar * uNear / (uFar - uNear)) / point.z;
     float depth = ndcDepth * 0.5 + 0.5;
-    if (depth < 0.0 || depth > 1.0) {
+     if (depth < 0.0 || depth > 1.0) {
         return;
-    }
+    } 
 
+    // DEBUG. REMOVE LATER
+    //float _near = 0.0308458995819091;
+    //ndcDepth = ((_near + uFar) / (uFar - _near) * point.z - 2.0 * uFar * _near / (uFar - _near)) / point.z;
+    
     float sceneDepth = texelFetch(uDepthMap, pixel, 0).r;
     if (depth <= sceneDepth + 0.001) {
         coordinates[pointIndex] = pixel;
+    }
+}
+"""
+
+_FILTER_PROJECTED_SAMPLES_SHADER = """
+#version 430 core
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer InputCoordinates {
+    ivec2 inputCoordinates[];
+};
+layout(std430, binding = 1) writeonly buffer FilteredCoordinates {
+    ivec2 filteredCoordinates[];
+};
+layout(std430, binding = 2) writeonly buffer SourceIndices {
+    uint sourceIndices[];
+};
+layout(std430, binding = 3) buffer ValidCount {
+    uint validCount;
+};
+
+uniform uint uPointCount;
+
+void main() {
+    uint inputIndex = gl_GlobalInvocationID.x;
+    if (inputIndex >= uPointCount) {
+        return;
+    }
+
+    ivec2 coordinate = inputCoordinates[inputIndex];
+    if (all(equal(coordinate, ivec2(-1, -1)))) {
+        return;
+    }
+
+    uint outputIndex = atomicAdd(validCount, 1);
+    filteredCoordinates[outputIndex] = coordinate;
+    sourceIndices[outputIndex] = inputIndex;
+}
+"""
+
+_NEAR_FAR_SHADER = """
+#version 430 core
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer SamplePoints {
+    vec4 points[];
+};
+layout(std430, binding = 1) writeonly buffer WorkgroupRanges {
+    vec2 ranges[];
+};
+
+uniform mat4 uCameraMatrix;
+uniform uint uPointCount;
+
+shared vec2 partialRanges[256];
+const float MAX_FLOAT = 3.402823e38;
+
+void main() {
+    uint pointIndex = gl_GlobalInvocationID.x;
+    uint localIndex = gl_LocalInvocationID.x;
+
+    if (pointIndex < uPointCount) {
+        float z = (uCameraMatrix * points[pointIndex]).z;
+        partialRanges[localIndex] = z > 0.0
+            ? vec2(z, z)
+            : vec2(MAX_FLOAT, -MAX_FLOAT);
+    } else {
+        partialRanges[localIndex] = vec2(MAX_FLOAT, -MAX_FLOAT);
+    }
+    barrier();
+
+    for (uint stride = 128; stride > 0; stride >>= 1) {
+        if (localIndex < stride) {
+            partialRanges[localIndex].x = min(
+                partialRanges[localIndex].x,
+                partialRanges[localIndex + stride].x
+            );
+            partialRanges[localIndex].y = max(
+                partialRanges[localIndex].y,
+                partialRanges[localIndex + stride].y
+            );
+        }
+        barrier();
+    }
+
+    if (localIndex == 0) {
+        ranges[gl_WorkGroupID.x] = partialRanges[0];
+    }
+}
+"""
+
+_REDUCE_NEAR_FAR_SHADER = """
+#version 430 core
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer WorkgroupRanges {
+    vec2 ranges[];
+};
+layout(std430, binding = 1) writeonly buffer NearFarResult {
+    vec2 nearFar;
+};
+
+uniform uint uRangeCount;
+
+shared vec2 partialRanges[256];
+const float MAX_FLOAT = 3.402823e38;
+
+void main() {
+    uint localIndex = gl_LocalInvocationID.x;
+    float minZ = MAX_FLOAT;
+    float maxZ = -MAX_FLOAT;
+    for (uint rangeIndex = localIndex; rangeIndex < uRangeCount; rangeIndex += 256) {
+        minZ = min(minZ, ranges[rangeIndex].x);
+        maxZ = max(maxZ, ranges[rangeIndex].y);
+    }
+    partialRanges[localIndex] = vec2(minZ, maxZ);
+    barrier();
+
+    for (uint stride = 128; stride > 0; stride >>= 1) {
+        if (localIndex < stride) {
+            partialRanges[localIndex].x = min(
+                partialRanges[localIndex].x,
+                partialRanges[localIndex + stride].x
+            );
+            partialRanges[localIndex].y = max(
+                partialRanges[localIndex].y,
+                partialRanges[localIndex + stride].y
+            );
+        }
+        barrier();
+    }
+
+    if (localIndex == 0) {
+        nearFar = partialRanges[0];
     }
 }
 """
@@ -137,6 +274,7 @@ def project_samples_GPU(samples, intrinsics, camera_matrix, near, far, depth_tex
     camera provides the near/far clipping planes.
     ``depth_texture`` is the OpenGL texture ID for the camera's depth texture.
     """
+    
 
     if not hasattr(project_samples_GPU, "point_buffer"):
         project_samples_GPU.program = compileProgram(compileShader(_COMPUTE_SHADER, GL_COMPUTE_SHADER))
@@ -152,11 +290,6 @@ def project_samples_GPU(samples, intrinsics, camera_matrix, near, far, depth_tex
 
     if near is None or far is None:
         raise ValueError("Camera near and far clipping planes must be set")
-
-
-
-   
-
 
     previous_program = glGetIntegerv(GL_CURRENT_PROGRAM)
     previous_storage_buffer = glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING)
@@ -236,3 +369,216 @@ def project_samples_GPU(samples, intrinsics, camera_matrix, near, far, depth_tex
         glActiveTexture(previous_active_texture)
         #glDeleteBuffers(2, [project_samples_GPU.point_buffer, project_samples_GPU.coordinate_buffer])
         #glDeleteProgram(project_samples_GPU.program)
+
+
+def filter_projected_samples_GPU(projected_samples):
+    """Return valid projected coordinates and their original row indices."""
+    coordinates = np.asarray(projected_samples, dtype=np.int32)
+    if coordinates.ndim != 2 or coordinates.shape[1] != 2:
+        raise ValueError("projected_samples must have shape (N, 2)")
+    if not len(coordinates):
+        return coordinates.copy(), np.empty(0, dtype=np.int32)
+
+    coordinates = np.ascontiguousarray(coordinates)
+    if not hasattr(filter_projected_samples_GPU, "program"):
+        filter_projected_samples_GPU.program = compileProgram(
+            compileShader(_FILTER_PROJECTED_SAMPLES_SHADER, GL_COMPUTE_SHADER)
+        )
+        filter_projected_samples_GPU.input_buffer = glGenBuffers(1)
+        filter_projected_samples_GPU.coordinate_buffer = glGenBuffers(1)
+        filter_projected_samples_GPU.index_buffer = glGenBuffers(1)
+        filter_projected_samples_GPU.count_buffer = glGenBuffers(1)
+
+    previous_program = glGetIntegerv(GL_CURRENT_PROGRAM)
+    previous_storage_buffer = glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING)
+    previous_bindings = [
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, binding)
+        for binding in range(4)
+    ]
+
+    try:
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, filter_projected_samples_GPU.input_buffer)
+        glBufferData(GL_SHADER_STORAGE_BUFFER, coordinates.nbytes, coordinates, GL_STATIC_DRAW)
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, filter_projected_samples_GPU.coordinate_buffer)
+        glBufferData(
+            GL_SHADER_STORAGE_BUFFER,
+            coordinates.nbytes,
+            None,
+            GL_DYNAMIC_READ,
+        )
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, filter_projected_samples_GPU.index_buffer)
+        glBufferData(
+            GL_SHADER_STORAGE_BUFFER,
+            len(coordinates) * np.dtype(np.uint32).itemsize,
+            None,
+            GL_DYNAMIC_READ,
+        )
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, filter_projected_samples_GPU.count_buffer)
+        glBufferData(
+            GL_SHADER_STORAGE_BUFFER,
+            np.dtype(np.uint32).itemsize,
+            np.zeros(1, dtype=np.uint32),
+            GL_DYNAMIC_COPY,
+        )
+
+        for binding, buffer in enumerate((
+            filter_projected_samples_GPU.input_buffer,
+            filter_projected_samples_GPU.coordinate_buffer,
+            filter_projected_samples_GPU.index_buffer,
+            filter_projected_samples_GPU.count_buffer,
+        )):
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding, buffer)
+
+        glUseProgram(filter_projected_samples_GPU.program)
+        glUniform1ui(
+            glGetUniformLocation(filter_projected_samples_GPU.program, "uPointCount"),
+            len(coordinates),
+        )
+        glDispatchCompute((len(coordinates) + _WORKGROUP_SIZE - 1) // _WORKGROUP_SIZE, 1, 1)
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT)
+
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, filter_projected_samples_GPU.count_buffer)
+        valid_count = int(np.frombuffer(
+            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, np.dtype(np.uint32).itemsize),
+            dtype=np.uint32,
+        )[0])
+        if valid_count == 0:
+            return np.empty((0, 2), dtype=np.int32), np.empty(0, dtype=np.int32)
+
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, filter_projected_samples_GPU.coordinate_buffer)
+        filtered_coordinates = np.frombuffer(
+            glGetBufferSubData(
+                GL_SHADER_STORAGE_BUFFER,
+                0,
+                valid_count * 2 * np.dtype(np.int32).itemsize,
+            ),
+            dtype=np.int32,
+        ).reshape((-1, 2)).copy()
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, filter_projected_samples_GPU.index_buffer)
+        source_indices = np.frombuffer(
+            glGetBufferSubData(
+                GL_SHADER_STORAGE_BUFFER,
+                0,
+                valid_count * np.dtype(np.uint32).itemsize,
+            ),
+            dtype=np.uint32,
+        ).astype(np.int32)
+        return filtered_coordinates, source_indices
+    finally:
+        glUseProgram(previous_program)
+        for binding, buffer in enumerate(previous_bindings):
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding, buffer)
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, previous_storage_buffer)
+
+
+def compute_near_far_GPU(samples, camera_matrix):
+    """Return the minimum and maximum camera-space Z values for the samples."""
+    points = _sample_positions(samples)
+    if not len(points):
+        raise ValueError("samples must contain at least one point")
+
+    point_data = np.ones((len(points), 4), dtype=np.float32)
+    point_data[:, :3] = points
+    workgroup_count = (len(points) + _WORKGROUP_SIZE - 1) // _WORKGROUP_SIZE
+
+    if not hasattr(compute_near_far_GPU, "program"):
+        compute_near_far_GPU.program = compileProgram(
+            compileShader(_NEAR_FAR_SHADER, GL_COMPUTE_SHADER)
+        )
+        compute_near_far_GPU.reduce_program = compileProgram(
+            compileShader(_REDUCE_NEAR_FAR_SHADER, GL_COMPUTE_SHADER)
+        )
+        compute_near_far_GPU.point_buffer = glGenBuffers(1)
+        compute_near_far_GPU.range_buffer = glGenBuffers(1)
+        compute_near_far_GPU.result_buffer = glGenBuffers(1)
+
+    import glm
+
+    previous_program = glGetIntegerv(GL_CURRENT_PROGRAM)
+    previous_storage_buffer = glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING)
+    previous_bindings = [
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, binding)
+        for binding in range(2)
+    ]
+
+    try:
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, compute_near_far_GPU.point_buffer)
+        glBufferData(
+            GL_SHADER_STORAGE_BUFFER,
+            point_data.nbytes,
+            point_data,
+            GL_STATIC_DRAW,
+        )
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, compute_near_far_GPU.range_buffer)
+        glBufferData(
+            GL_SHADER_STORAGE_BUFFER,
+            workgroup_count * 2 * np.dtype(np.float32).itemsize,
+            None,
+            GL_DYNAMIC_READ,
+        )
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, compute_near_far_GPU.result_buffer)
+        glBufferData(
+            GL_SHADER_STORAGE_BUFFER,
+            2 * np.dtype(np.float32).itemsize,
+            None,
+            GL_DYNAMIC_READ,
+        )
+
+        glBindBufferBase(
+            GL_SHADER_STORAGE_BUFFER,
+            0,
+            compute_near_far_GPU.point_buffer,
+        )
+        glBindBufferBase(
+            GL_SHADER_STORAGE_BUFFER,
+            1,
+            compute_near_far_GPU.range_buffer,
+        )
+        glUseProgram(compute_near_far_GPU.program)
+        glUniformMatrix4fv(
+            glGetUniformLocation(compute_near_far_GPU.program, "uCameraMatrix"),
+            1,
+            GL_FALSE,
+            glm.value_ptr(camera_matrix),
+        )
+        glUniform1ui(
+            glGetUniformLocation(compute_near_far_GPU.program, "uPointCount"),
+            len(points),
+        )
+        glDispatchCompute(workgroup_count, 1, 1)
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT)
+
+        glBindBufferBase(
+            GL_SHADER_STORAGE_BUFFER,
+            0,
+            compute_near_far_GPU.range_buffer,
+        )
+        glBindBufferBase(
+            GL_SHADER_STORAGE_BUFFER,
+            1,
+            compute_near_far_GPU.result_buffer,
+        )
+        glUseProgram(compute_near_far_GPU.reduce_program)
+        glUniform1ui(
+            glGetUniformLocation(compute_near_far_GPU.reduce_program, "uRangeCount"),
+            workgroup_count,
+        )
+        glDispatchCompute(1, 1, 1)
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT)
+
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, compute_near_far_GPU.result_buffer)
+        result = glGetBufferSubData(
+            GL_SHADER_STORAGE_BUFFER,
+            0,
+            2 * np.dtype(np.float32).itemsize,
+        )
+        near_z, far_z = np.frombuffer(result, dtype=np.float32)
+        if far_z <= 0.0:
+            raise ValueError("samples must include a point with positive camera-space Z")
+        return float(near_z), float(far_z)
+    finally:
+        glUseProgram(previous_program)
+        for binding, buffer in enumerate(previous_bindings):
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding, buffer)
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, previous_storage_buffer)
+
