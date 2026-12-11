@@ -454,8 +454,6 @@ def create_buffers(verts,tcoords,vert_color,inds):
     vertex_array_object = glGenVertexArrays(1)
     glBindVertexArray( vertex_array_object )
 
-    
-    
 
     if tcoords is not None:
         
