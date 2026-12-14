@@ -1,10 +1,18 @@
     
 import wgpu
 import gpu_state
-from renderable import shader
 import pathlib
+from typing import Literal
+from wgpu_renderable import Renderable
+
+pipeline_basic: wgpu.GPURenderPipeline | None = None
+pipeline_texture: wgpu.GPURenderPipeline | None = None
+pipeline_vertex_color: wgpu.GPURenderPipeline | None = None
+
 
 def init_pipelines():
+    global pipeline_basic, pipeline_texture, pipeline_vertex_color
+    
     source = pathlib.Path("shaders/wgpu_mesh_shader.wgsl").read_text(encoding="utf-8")
     shader = gpu_state.gs.device.create_shader_module(code=source)
     position_layout = {
@@ -73,4 +81,46 @@ def init_pipelines():
     pipeline_vertex_color = create_pipeline("vs_main_colored", "fs_main_colored", [position_layout, normal_layout, color_layout])
     
 
-    return pipeline_basic, pipeline_texture, pipeline_vertex_color
+def create_group(
+    renderable: Renderable,
+    uniform_buffer: wgpu.GPUBuffer,
+    pipeline_type: Literal["basic", "texture", "vertex_color"],
+) -> wgpu.GPUBindGroup:
+    if gpu_state.gs is None:
+        raise RuntimeError("GPU state must be initialized before creating bind groups")
+
+    def uniform_entry():
+        return {
+            "binding": 0,
+            "resource": {
+                "buffer": uniform_buffer,
+                "offset": 0,
+                "size": uniform_buffer.size,
+            },
+        }
+
+    device = gpu_state.gs.device
+    if pipeline_type == "basic":
+        pipeline = pipeline_basic
+        entries = [uniform_entry()]
+    elif pipeline_type == "texture":
+        pipeline = pipeline_texture
+        entries = [
+            uniform_entry(),
+            {"binding": 1, "resource": renderable.texture.view},
+            {"binding": 2, "resource": renderable.sampler.sampler},
+        ]
+    elif pipeline_type == "vertex_color":
+        pipeline = pipeline_vertex_color
+        entries = [uniform_entry()]
+    else:
+        raise ValueError(f"Unsupported pipeline type: {pipeline_type!r}")
+
+    if pipeline is None:
+        raise RuntimeError(f"The {pipeline_type} pipeline has not been initialized")
+
+    return device.create_bind_group(
+        layout=pipeline.get_bind_group_layout(0),
+        entries=entries,
+    )
+

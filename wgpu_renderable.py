@@ -1,6 +1,7 @@
 import  gpu_state
 import numpy as np
 import wgpu
+import wgpu_texture
 from dataclasses import dataclass, field
 
 
@@ -14,6 +15,9 @@ class Renderable:
         self.n_faces = len(faces) 
         self.index_buffer = None
         self.index_format = wgpu.IndexFormat.uint32
+
+        self.texture = wgpu_texture.Texture()  # Create a default texture
+        self.sampler = wgpu_texture.Sampler()  # Create a default sampler
 
         if faces is not None and self.n_faces > 0:
             faces_arr = np.ascontiguousarray(faces, dtype=np.uint32)

@@ -27,6 +27,35 @@ class Texture:
     height: int
     format: wgpu.TextureFormat
 
+    def __init__(
+        self,
+        texture: wgpu.GPUTexture | None = None,
+        view: wgpu.GPUTextureView | None = None,
+        width: int = 1,
+        height: int = 1,
+        format: wgpu.TextureFormat = wgpu.TextureFormat.rgba8unorm_srgb,
+    ) -> None:
+        if gpu_state.gs is None:
+            raise RuntimeError("GPU state must be initialized before creating a texture")
+
+        if texture is None:
+            if view is not None:
+                raise ValueError("A texture view cannot be provided without its texture")
+            texture = gpu_state.gs.device.create_texture(
+                label="default_texture",
+                size=(1, 1, 1),
+                usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST,
+                dimension=wgpu.TextureDimension.d2,
+                format=format,
+            )
+            width = height = 1
+
+        self.texture = texture
+        self.view = view if view is not None else texture.create_view()
+        self.width = width
+        self.height = height
+        self.format = format
+
     @classmethod
     def from_file(
         cls,

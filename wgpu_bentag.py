@@ -1,4 +1,5 @@
 import numpy as np
+#from sklearn import pipeline
 import wgpu
 from imgui_bundle import imgui
 from rendercanvas.auto import loop
@@ -6,73 +7,35 @@ from tkinter import filedialog
 
 
 import gpu_state
-from renderable import shader
  
-import wgpu_shaders 
+
 import wgpu_mesh_loader as ml
 from  wgpu_texture import Texture 
 from wgpu_renderable import Renderable 
+import wgpu_pipeline
 import pathlib
 
-# x, y, r, g, b
-vertices = np.array([
-    [ -0.6,  0.6,  0.0],
-    [-0.6, -0.6, 0.0],
-    [ 0.6, -0.6, 0.0],
-], dtype=np.float32)
-
 def main():
-    
-    gpu_state.gs = gpu_state.create_gpu_state("Bentag", (800, 600), with_imgui=True)
-    source = pathlib.Path("shaders/wgpu_mesh_shader.wgsl").read_text(encoding="utf-8")
-    shader = gpu_state.gs.device.create_shader_module(code=source)
-    pipeline = gpu_state.gs.device.create_render_pipeline(
-           layout="auto",
-           vertex={
-               "module": shader,
-               "entry_point": "vs_main",
-               "buffers": [
-                   # Buffer 0: vertex positions (vec3<f32>)
-                   {
-                       "array_stride": 3 * 4,
-                       "step_mode": wgpu.VertexStepMode.vertex,
-                       "attributes": [
-                           {
-                               "format": wgpu.VertexFormat.float32x3,
-                               "offset": 0,
-                               "shader_location": 0,
-                           }
-                       ],
-                   },
-                   # Buffer 1: texture coordinates / UVs (vec2<f32>)
-                   {
-                       "array_stride": 2 * 4,
-                       "step_mode": wgpu.VertexStepMode.vertex,
-                       "attributes": [
-                           {
-                               "format": wgpu.VertexFormat.float32x2,
-                               "offset": 0,
-                               "shader_location": 1,
-                           }
-                       ],
-                   },
-               ],
-           },
-           fragment={
-               "module": shader,
-               "entry_point": "fs_main",
-               "targets": [{"format": gpu_state.gs.format}],
-           },
-           primitive={"topology": wgpu.PrimitiveTopology.triangle_list},
-           )
 
+        
+
+    gpu_state.gs = gpu_state.create_gpu_state("Bentag", (800, 600), with_imgui=True)
+    wgpu_pipeline.init_pipelines()
+    
     r_mesh = None
+    bind_group = None
+    pipeline = None
+    vertex_buffer = None
+    normal_buffer = None
     bind_group = None
 
     def draw_menu():
         nonlocal bind_group
         nonlocal r_mesh
         nonlocal pipeline
+        nonlocal vertex_buffer
+        nonlocal normal_buffer
+        nonlocal bind_group
 
         if imgui.begin_main_menu_bar():
             if imgui.begin_menu("Menu"):
@@ -88,31 +51,18 @@ def main():
                         print(f"Selected mesh: {mesh_path}")
                         vertices, faces, vertex_normals, tcoord, vertex_colors, bbox_min,bbox_max,texture = ml.load_mesh(mesh_path) 
                         r_mesh = Renderable(vertices, faces, vertex_normals, tcoord, vertex_colors, bbox_min, bbox_max)
-                        bind_group = gpu_state.gs.device.create_bind_group(
-                            layout=pipeline.get_bind_group_layout(0),
-                            entries=[
-                                {
-                                    "binding": 0,
-                                    "resource": {
-                                        "buffer": uniform_buffer,
-                                        "offset": 0,
-                                        "size": uniform_buffer.size,  # 64 bytes
-                                    },
-                                },
-                                {"binding": 1, "resource": r_mesh.texture.view},
-                                {"binding": 2, "resource": Texture.Sampler()},
-                            ],
-                        )
-                        
+
+                        #pipeline =  wgpu_pipeline.pipeline_basic
+                        #bind_group = wgpu_pipeline.create_group(r_mesh,uniform_buffer,"basic")
+
+                        pipeline =  wgpu_pipeline.pipeline_vertex_color
+                        bind_group = wgpu_pipeline.create_group(r_mesh,uniform_buffer,"vertex_color")
+
                 imgui.end_menu()
             imgui.end_main_menu_bar()
 
     gpu_state.gs.imgui_renderer.set_gui(draw_menu)
 
-    vertex_buffer = gpu_state.gs.device.create_buffer_with_data(
-        data=vertices.tobytes(),
-        usage=wgpu.BufferUsage.VERTEX,
-    )
 
     mvp =  np.eye(4, dtype=np.float32)
 
@@ -139,9 +89,13 @@ def main():
                     }
                 ]
             )
+            
             render_pass.set_pipeline(pipeline)
             render_pass.set_bind_group(0, bind_group)
             render_pass.set_vertex_buffer(0, r_mesh.vertex_buffers[0])
+            render_pass.set_vertex_buffer(1, r_mesh.vertex_buffers[1])
+            render_pass.set_vertex_buffer(2, r_mesh.vertex_buffers[3])
+
             render_pass.set_index_buffer(r_mesh.index_buffer, r_mesh.index_format)
             render_pass.draw_indexed(r_mesh.n_faces * 3)
 
