@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Renderable:
-    def __init__(self, vertices, faces, vertex_normals, tcoord, vertex_colors, bbox_min, bbox_max):
+    def __init__(self, vertices, faces, vertex_normals, tcoord, vertex_colors, texture=None):
        
         self.vertex_buffers : dict[int, wgpu.GPUBuffer] = {}  # {slot: buffer}
 
@@ -16,7 +16,7 @@ class Renderable:
         self.index_buffer = None
         self.index_format = wgpu.IndexFormat.uint32
 
-        self.texture = wgpu_texture.Texture()  # Create a default texture
+        self.texture = texture if texture is not None else wgpu_texture.Texture()  # Use provided texture or create a default one
         self.sampler = wgpu_texture.Sampler()  # Create a default sampler
 
         if faces is not None and self.n_faces > 0:

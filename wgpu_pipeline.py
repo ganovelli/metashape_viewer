@@ -60,8 +60,9 @@ def init_pipelines():
         ],
     }
 
-    def create_pipeline(vs_entry_point,fs_entry_point, vertex_buffers):
+    def create_pipeline(label, vs_entry_point, fs_entry_point, vertex_buffers):
         return gpu_state.gs.device.create_render_pipeline(
+            label=label,
             layout="auto",
             vertex={
                 "module": shader,
@@ -76,15 +77,15 @@ def init_pipelines():
             primitive={"topology": wgpu.PrimitiveTopology.triangle_list},
         )
 
-    pipeline_basic = create_pipeline("vs_main_basic", "fs_main_basic", [position_layout, normal_layout])
-    pipeline_texture = create_pipeline("vs_main_textured", "fs_main_textured", [position_layout, normal_layout, texture_layout])
-    pipeline_vertex_color = create_pipeline("vs_main_colored", "fs_main_colored", [position_layout, normal_layout, color_layout])
+    pipeline_basic = create_pipeline("pipeline_basic", "vs_main_basic", "fs_main_basic", [position_layout, normal_layout])
+    pipeline_texture = create_pipeline("pipeline_texture", "vs_main_textured", "fs_main_textured", [position_layout, normal_layout, texture_layout])
+    pipeline_vertex_color = create_pipeline("pipeline_vertex_color", "vs_main_colored", "fs_main_colored", [position_layout, normal_layout, color_layout])
     
 
 def create_group(
     renderable: Renderable,
     uniform_buffer: wgpu.GPUBuffer,
-    pipeline_type: Literal["basic", "texture", "vertex_color"],
+    pipeline_type: Literal["pipeline_basic", "pipeline_texture", "pipeline_vertex_color"],
 ) -> wgpu.GPUBindGroup:
     if gpu_state.gs is None:
         raise RuntimeError("GPU state must be initialized before creating bind groups")
@@ -100,17 +101,17 @@ def create_group(
         }
 
     device = gpu_state.gs.device
-    if pipeline_type == "basic":
+    if pipeline_type == "pipeline_basic":
         pipeline = pipeline_basic
         entries = [uniform_entry()]
-    elif pipeline_type == "texture":
+    elif pipeline_type == "pipeline_texture":
         pipeline = pipeline_texture
         entries = [
             uniform_entry(),
             {"binding": 1, "resource": renderable.texture.view},
             {"binding": 2, "resource": renderable.sampler.sampler},
         ]
-    elif pipeline_type == "vertex_color":
+    elif pipeline_type == "pipeline_vertex_color":
         pipeline = pipeline_vertex_color
         entries = [uniform_entry()]
     else:

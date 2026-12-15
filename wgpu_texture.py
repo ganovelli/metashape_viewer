@@ -67,7 +67,7 @@ class Texture:
         label: str | None = None,
     ) -> "Texture":
         device = gpu_state.gs.device
-        queue = gpu_state.gs.queue
+        queue = device.queue
         file_path = Path(path)
 
         with Image.open(file_path) as img:
@@ -93,6 +93,8 @@ class Texture:
             mip_level_count=1,
             sample_count=1,
         )
+        
+        print(data)
 
         queue.write_texture(
             destination={"texture": texture},

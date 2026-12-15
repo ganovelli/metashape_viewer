@@ -29,7 +29,7 @@ def load_mesh(filename, textures=[]):
         else:
             print("Mesh has wedge texture coordinates but no textures found. Resorting to default texture.")
             texture_name = os.path.join(os.path.dirname(filename), textures[0])
-            texture = Texture.from_file(texture_name)
+            texture = Texture.from_file(texture_name, srgb=True, flip_y=True   )
 
 
     vertices = mesh.vertex_matrix()

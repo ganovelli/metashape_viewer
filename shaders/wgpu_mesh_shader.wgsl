@@ -70,6 +70,7 @@ fn fs_main_basic(in: VertexOutBasic) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_main_textured(in: VertexOutTextured) -> @location(0) vec4<f32> {
+   //return vec4<f32>(in.uv[0],in.uv[1],0.0, 1.0);
     return textureSample(tex_color, tex_sampler, in.uv);
 }
 

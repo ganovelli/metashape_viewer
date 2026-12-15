@@ -13,6 +13,7 @@ import wgpu_mesh_loader as ml
 from  wgpu_texture import Texture 
 from wgpu_renderable import Renderable 
 import wgpu_pipeline
+import wgpu_mesh_render
 import pathlib
 
 def main():
@@ -49,14 +50,8 @@ def main():
                     )
                     if mesh_path:
                         print(f"Selected mesh: {mesh_path}")
-                        vertices, faces, vertex_normals, tcoord, vertex_colors, bbox_min,bbox_max,texture = ml.load_mesh(mesh_path) 
-                        r_mesh = Renderable(vertices, faces, vertex_normals, tcoord, vertex_colors, bbox_min, bbox_max)
-
-                        #pipeline =  wgpu_pipeline.pipeline_basic
-                        #bind_group = wgpu_pipeline.create_group(r_mesh,uniform_buffer,"basic")
-
-                        pipeline =  wgpu_pipeline.pipeline_vertex_color
-                        bind_group = wgpu_pipeline.create_group(r_mesh,uniform_buffer,"vertex_color")
+                        vertices, faces, vertex_normals, tcoord, vertex_colors, bbox_min,bbox_max,texture = ml.load_mesh(mesh_path,["model0.tif"]) 
+                        r_mesh = Renderable(vertices, faces, vertex_normals, tcoord, vertex_colors, texture)
 
                 imgui.end_menu()
             imgui.end_main_menu_bar()
@@ -89,16 +84,9 @@ def main():
                     }
                 ]
             )
-            
-            render_pass.set_pipeline(pipeline)
-            render_pass.set_bind_group(0, bind_group)
-            render_pass.set_vertex_buffer(0, r_mesh.vertex_buffers[0])
-            render_pass.set_vertex_buffer(1, r_mesh.vertex_buffers[1])
-            render_pass.set_vertex_buffer(2, r_mesh.vertex_buffers[3])
 
-            render_pass.set_index_buffer(r_mesh.index_buffer, r_mesh.index_format)
-            render_pass.draw_indexed(r_mesh.n_faces * 3)
-
+            #wgpu_mesh_render.renderer(render_pass, r_mesh, uniform_buffer, "pipeline_vertex_color") 
+            wgpu_mesh_render.renderer(render_pass, r_mesh, uniform_buffer, "pipeline_texture") 
             render_pass.end()
 
             gpu_state.gs.device.queue.submit([encoder.finish()])
