@@ -75,6 +75,11 @@ def init_pipelines():
                 "targets": [{"format": gpu_state.gs.format}],
             },
             primitive={"topology": wgpu.PrimitiveTopology.triangle_list},
+            depth_stencil={
+                "format": "depth32float",
+                "depth_write_enabled": True,
+                "depth_compare": "less",
+            },
         )
 
     pipeline_basic = create_pipeline("pipeline_basic", "vs_main_basic", "fs_main_basic", [position_layout, normal_layout])
