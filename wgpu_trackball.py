@@ -26,13 +26,15 @@ def normalize(value):
 
 class Trackball:
     def __init__(self):
-        self.is_trackball_dragged = False
+        self.is_trackball_rotating = False
+        self.is_trackball_translating = False
         self.changed = False
         self.p0 = vec3(0.0)
         self.p1 = vec3(0.0)
         self.rotation_matrix = np3d.identity()
         self.scaling_matrix = np3d.identity()
         self.translation_matrix = np3d.identity()
+        self.delta_rotation_matrix = np3d.identity()
         self.old_tb_matrix = np3d.identity()
         self.scaling_factor = 1.0
         self.center = vec3(0.0)
@@ -74,7 +76,7 @@ class Trackball:
         d = normalize(p1 - p0)
         return p0, d
 
-    def cursor_sphere_intersection(self, proj, view, xpos, ypos, vp=None):
+    def cursor_sphere_intersection(self, proj, view, xpos, ypos, vp):
         view_frame = np.linalg.inv(view)
         if vp is None:
             raise ValueError("A viewport is required for cursor intersection")
@@ -106,28 +108,35 @@ class Trackball:
                 return True, vec3(o) + t2 * vec3(d)
         return False, vec3(0.0)
 
-    def mouse_move(self, proj, view, xpos, ypos, vp=None):
-        if not self.is_trackball_dragged:
+    def mouse_move(self, action, proj, view, xpos, ypos, vp):
+        if not self.is_trackball_rotating and not self.is_trackball_translating:
             return
 
-        hit, self.p1 = self.cursor_sphere_intersection(proj, view, xpos, ypos, vp)
-        if hit:
-            rotation_vector = np.cross(normalize(self.p0), normalize(self.p1))
+        if action == "rotate" and self.is_trackball_rotating:
+            hit, self.p1 = self.cursor_sphere_intersection(proj, view, xpos, ypos, vp)
+            if hit:
+                rotation_vector = np.cross(normalize(self.p0), normalize(self.p1))
 
-            if np.linalg.norm(rotation_vector) > 0.01:
-                alpha = np.arcsin(np.linalg.norm(rotation_vector))
-                delta_rot = np3d.rotate_axis_angle(rotation_vector, alpha)
-                self.rotation_matrix = delta_rot @ self.rotation_matrix
-                self.p0 = self.p1
+                if np.linalg.norm(rotation_vector) > 0.01:
+                    alpha = np.arcsin(np.linalg.norm(rotation_vector))
+                    delta_rot = np3d.rotate_axis_angle(rotation_vector, alpha)
+                    self.delta_rotation_matrix = delta_rot
 
-    def mouse_press(self, proj, view, xpos, ypos, vp=None):
-        hit, int_point = self.cursor_sphere_intersection(proj, view, xpos, ypos, vp)
-        if hit:
-            self.p0 = int_point
-            self.is_trackball_dragged = True
+
+    def mouse_press(self, action, proj, view, xpos, ypos, vp):
+        if action == "rotate":
+            hit, int_point = self.cursor_sphere_intersection(proj, view, xpos, ypos, vp)
+            if hit:
+                self.p0 = int_point
+                self.is_trackball_rotating = True
+        elif action == "translate":
+            self.is_trackball_translating = True
 
     def mouse_release(self):
-        self.is_trackball_dragged = False
+        self.rotation_matrix = self.delta_rotation_matrix @ self.rotation_matrix
+        self.delta_rotation_matrix = np3d.identity()
+        self.is_trackball_rotating = False
+        self.is_trackball_translating = False
 
     def mouse_wheel(self, xoffset, yoffset):
         self.changed = True
@@ -138,16 +147,17 @@ class Trackball:
         return (
             self.translation_matrix
             @ self.scaling_matrix
+            @ self.delta_rotation_matrix
             @ self.rotation_matrix
             @ np.linalg.inv(self.translation_matrix)
             @ self.old_tb_matrix
         )
 
     def is_moving(self):
-        return self.is_trackball_dragged
+        return self.is_trackball_rotating or self.is_trackball_translating
 
     def is_changed(self):
-        if self.changed or self.is_trackball_dragged:
+        if self.changed or self.is_moving():
             self.changed = False
             return True
         return False
