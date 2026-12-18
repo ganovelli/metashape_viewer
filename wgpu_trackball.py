@@ -34,6 +34,7 @@ class Trackball:
         self.rotation_matrix = np3d.identity()
         self.scaling_matrix = np3d.identity()
         self.translation_matrix = np3d.identity()
+        self.pan_matrix = np3d.identity()
         self.delta_rotation_matrix = np3d.identity()
         self.old_tb_matrix = np3d.identity()
         self.scaling_factor = 1.0
@@ -46,6 +47,7 @@ class Trackball:
         self.scaling_matrix = np3d.identity()
         self.rotation_matrix = np3d.identity()
         self.translation_matrix = np3d.identity()
+        self.pan_matrix = np3d.identity()
 
     def set_center_radius(self, c, r):
         self.old_tb_matrix = self.matrix()
@@ -90,6 +92,26 @@ class Trackball:
             int_point -= self.center
         return hit, int_point
 
+    def cursor_plane_intersection(self, proj, view, xpos, ypos, vp):
+        if vp is None:
+            raise ValueError("A viewport is required for cursor intersection")
+
+        view_frame = np.linalg.inv(view)
+        ray_origin, ray_direction = self.viewport_to_ray(proj, xpos, ypos, vp)
+        ray_origin = view_frame @ ray_origin
+        ray_direction = view_frame @ ray_direction
+
+        plane_normal = normalize(view_frame[:3, 2])
+        denominator = np.dot(plane_normal, ray_direction[:3])
+        if abs(denominator) < 1e-8:
+            return False, vec3(0.0)
+
+        distance = np.dot(plane_normal, self.center - ray_origin[:3]) / denominator
+        if distance < 0.0:
+            return False, vec3(0.0)
+
+        return True, ray_origin[:3] + distance * ray_direction[:3]
+
     def intersection_ray_sphere(self, o, d):
         # Ray-sphere intersection logic
         oc = vec3(o) - self.center
@@ -121,6 +143,14 @@ class Trackball:
                     alpha = np.arcsin(np.linalg.norm(rotation_vector))
                     delta_rot = np3d.rotate_axis_angle(rotation_vector, alpha)
                     self.delta_rotation_matrix = delta_rot
+        elif action == "translate" and self.is_trackball_translating:
+            hit, point = self.cursor_plane_intersection(proj, view, xpos, ypos, vp)
+            if hit:
+                delta = point - self.p0
+                self.pan_matrix = (
+                    np3d.translate(delta[0], delta[1], delta[2]) @ self.pan_matrix
+                )
+                self.p0 = point
 
 
     def mouse_press(self, action, proj, view, xpos, ypos, vp):
@@ -130,7 +160,10 @@ class Trackball:
                 self.p0 = int_point
                 self.is_trackball_rotating = True
         elif action == "translate":
-            self.is_trackball_translating = True
+            hit, int_point = self.cursor_plane_intersection(proj, view, xpos, ypos, vp)
+            if hit:
+                self.p0 = int_point
+                self.is_trackball_translating = True
 
     def mouse_release(self):
         self.rotation_matrix = self.delta_rotation_matrix @ self.rotation_matrix
@@ -145,7 +178,8 @@ class Trackball:
 
     def matrix(self):
         return (
-            self.translation_matrix
+            self.pan_matrix
+            @ self.translation_matrix
             @ self.scaling_matrix
             @ self.delta_rotation_matrix
             @ self.rotation_matrix

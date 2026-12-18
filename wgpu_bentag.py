@@ -1,6 +1,7 @@
 import numpy as np
 import np3d
 
+import glfw
 import wgpu
 from imgui_bundle import imgui
 from rendercanvas.auto import loop
@@ -16,6 +17,8 @@ from wgpu_renderable import Renderable
 import wgpu_pipeline
 import wgpu_mesh_render
 import pathlib
+
+import wgpu_utils
 
 
 class BentagApp:
@@ -35,11 +38,13 @@ class BentagApp:
         self.transform_matrix = np3d.identity()
         self.trackball = wgpu_trackball.Trackball()
         self.trackball.reset()
+        self.drag_action = "rotate"
         self.proj_matrix = None
         self.view_matrix = None
         self.depth_texture = None
         self.depth_size = None
         self.px, self.py = 0, 0
+        self.picked_depth = None
 
         self.gs.imgui_renderer.set_gui(self.draw_menu)
 
@@ -150,8 +155,8 @@ class BentagApp:
                 (self.height, bytes_per_row // 4)
             )[:, : self.width]
 
-            depth_value = float(depth_map[self.py, self.px])
-            print(f"Depth value at pixel ({self.px}, {self.py}): {depth_value}")
+            self.picked_depth = float(depth_map[self.py, self.px])
+            print(f"Depth value at pixel ({self.px}, {self.py}): {self.picked_depth}")
 
         self.gs.imgui_renderer.render()
 
@@ -159,8 +164,10 @@ class BentagApp:
         print("key down")
 
     def on_mouse_down(self, event):
+        modifiers = event.get("modifiers") or ()
+        self.drag_action = "translate" if "Control" in modifiers else "rotate"
         self.trackball.mouse_press(
-            "rotate",
+            self.drag_action,
             self.proj_matrix,
             self.view_matrix,
             event["x"] / self.width_l * self.width,
@@ -170,12 +177,13 @@ class BentagApp:
 
     def on_mouse_up(self, _event):
         self.trackball.mouse_release()
+        self.drag_action = "rotate"
 
     def on_mouse_move(self, event):
         self.px = int(event["x"] / self.width_l * self.width)
         self.py = int(event["y"] / self.height_l * self.height)
         self.trackball.mouse_move(
-            "rotate",
+            self.drag_action,
             self.proj_matrix,
             self.view_matrix,
             self.px,
@@ -187,7 +195,9 @@ class BentagApp:
         self.trackball.mouse_wheel(0, event["dy"])
 
     def on_double_click(self, _event):
-        self.trackball.reset()
+        p = wgpu_utils.unproject_depth(self.view_matrix, self.proj_matrix, self.px, self.py, self.picked_depth, self.width, self.height)
+        self.trackball.reset_center(p)
+        glfw.set_cursor_pos(self.gs.canvas._window, self.width / 2, self.height/2)
 
     def run(self):
         loop.run()
